@@ -1,4 +1,8 @@
-; Vertex transform and face lighting of one ship.
+; Visibility, face lighting and vertex transform of one ship.
+;
+; Back faces are found first, in model space: a face is visible if the camera is
+; in front of its plane (n . camera > n . vertex - margin). Only the vertices of
+; visible faces are then rotated and projected.
 ;
 ; The matrix is constant for a whole ship, so each of its elements m is written into
 ; the operands of the table reads. With f(x) = x*x/4 and v stored as v ^ $80 in Y,
@@ -18,8 +22,11 @@ dh      sbc sqx_hi,y
         sta \1+1
         .endm
 
-; dot product of three patched elements with (\1,x \2,x \3,x) -> A = sum >> 7
-dotrow  .macro
+CULL_HI = CULL_MARGIN >> 8
+
+; dot product of three patched elements with (\1,x \2,x \3,x) -> Y = low byte,
+; A = high byte of the sum
+sumrow  .macro
         ldy \1,x
 t0      #term r0
         ldy \2,x
@@ -36,9 +43,14 @@ t2      #term r1
         clc
         lda r0
         adc r1
-        tay                     ; low byte of the sum
+        tay
         lda r0+1
         adc r1+1
+        .endm
+
+; the same -> A = sum >> 7
+dotrow  .macro
+sum     #sumrow \1, \2, \3
         cpy #$80                ; carry = bit 7 of the low byte
         rol a
         .endm
@@ -89,19 +101,24 @@ transform
         ldx #6
         jsr dot3
         sta mat+11
+        jsr camera
         ; matrix row i is mat+i, mat+3+i, mat+6+i
-        #patch rowx.t0, mat+0
-        #patch rowx.t1, mat+3
-        #patch rowx.t2, mat+6
-        #patch rowy.t0, mat+1
-        #patch rowy.t1, mat+4
-        #patch rowy.t2, mat+7
-        #patch rowz.t0, mat+2
-        #patch rowz.t1, mat+5
-        #patch rowz.t2, mat+8
-        #patch facerow.t0, mat+9
-        #patch facerow.t1, mat+10
-        #patch facerow.t2, mat+11
+        #patch rowx.sum.t0, mat+0
+        #patch rowx.sum.t1, mat+3
+        #patch rowx.sum.t2, mat+6
+        #patch rowy.sum.t0, mat+1
+        #patch rowy.sum.t1, mat+4
+        #patch rowy.sum.t2, mat+7
+        #patch rowz.sum.t0, mat+2
+        #patch rowz.sum.t1, mat+5
+        #patch rowz.sum.t2, mat+8
+        #patch facerow.sum.t0, mat+9
+        #patch facerow.sum.t1, mat+10
+        #patch facerow.sum.t2, mat+11
+        #patch camrow.t0, cam+0
+        #patch camrow.t1, cam+1
+        #patch camrow.t2, cam+2
+        jsr cull_faces
 .if VIEWER
         lda nvm1
 .else
@@ -109,6 +126,11 @@ transform
 .fi
         sta vidx
 vloop   ldx vidx
+        lda vused,x             ; no visible face uses it
+        bne +
+        jmp vskip
++       lda #0
+        sta vused,x
 rowz    #dotrow model_bx, model_by, model_bz
         ldx #posz
         jsr offset16
@@ -142,7 +164,7 @@ rowy    #dotrow model_bx, model_by, model_bz
         sta scrylo,x
         lda t16+1
         sta scryhi,x
-        dec vidx
+vskip   dec vidx
         bmi +
         jmp vloop
 +       rts
@@ -151,3 +173,126 @@ rowy    #dotrow model_bx, model_by, model_bz
 facedot
 facerow #dotrow face_bnx, face_bny, face_bnz
         rts
+
+; cam = the camera in model space, >> cshift so that it stays in bytes
+camera
+        ldx #0                  ; negp = -position (posx, posy, posz)
+-       sec
+        lda #0
+        sbc posx,x
+        sta negp,x
+        lda #0
+        sbc posx+1,x
+        sta negp+1,x
+        inx
+        inx
+        cpx #6
+        bne -
+        lda #0
+        sta cshift
+cfit    ldx #4                  ; halve until all three are in -64..63
+-       lda negp,x
+        clc
+        adc #64
+        tay
+        lda negp+1,x
+        adc #0
+        bne chalve
+        cpy #128
+        bcs chalve
+        dex
+        dex
+        bpl -
+        bmi cdot
+chalve  ldx #4
+-       lda negp+1,x
+        cmp #$80
+        ror negp+1,x
+        ror negp,x
+        dex
+        dex
+        bpl -
+        inc cshift
+        bne cfit
+cdot    lda negp
+        sta vec
+        lda negp+2
+        sta vec+1
+        lda negp+4
+        sta vec+2
+        ldx #0                  ; matrix columns . vec (dstep is 1)
+        jsr dot3
+        sta cam
+        ldx #3
+        jsr dot3
+        sta cam+1
+        ldx #6
+        jsr dot3
+        sta cam+2
+        rts
+
+; facelvl = shade of every face, 0 = hidden; vused = vertices of the visible ones
+cull_faces
+        lda #0
+        sta fidx
+cull    ldx fidx
+        ldy face_parent,x
+        bmi chull
+        lda facelvl,y           ; decal: visible with its face, fixed shade
+        bne +
+        jmp cset
++       lda face_fixed,x
+        jmp cset
+chull
+camrow  #sumrow face_bnx, face_bny, face_bnz
+        clc
+        adc #CULL_HI            ; + the margin
+        sty ncam
+        sta ncam+1
+        lda face_dlo,x          ; n . vertex >> cshift (cshift >= 2: z >= 161)
+        sta t16
+        lda face_dhi,x
+        ldy cshift
+-       cmp #$80
+        ror a
+        ror t16
+        dey
+        bne -
+        sta t16+1
+        lda t16                 ; visible if this is below n . camera + margin
+        cmp ncam
+        lda t16+1
+        sbc ncam+1
+        bpl chide
+        jsr facedot             ; normal . light
+        tay
+        lda shadetab,y
+        jmp cset
+chide   lda #0
+cset    ldx fidx
+        sta facelvl,x
+        cmp #0
+        beq cnext
+        ldy face_count,x
+        sty tmp2
+        ldy face_start,x
+-       ldx face_index,y
+        sta vused,x             ; any value but 0
+        iny
+        dec tmp2
+        bne -
+cnext   inc fidx
+        lda fidx
+.if VIEWER
+        cmp nfaces
+.else
+        cmp #NFACE
+.fi
+        beq +
+        jmp cull
++       rts
+
+negp    .fill 6, 0
+cam     .fill 3, 0
+cshift  .byte 0
+ncam    .word 0

@@ -63,11 +63,14 @@ def frame(machine, keys=(), tick=True):
                 mem[VBL] = (mem[VBL] + 1) & 255
         i = order[k]
         name, verts, faces = M.MODELS[(m + i) % len(M.MODELS)]
-        sx, sy, _ = S.transform(*S.state(i, t, M.VIEW_OBJECTS), model=(verts, faces))
+        sx, sy, levels = S.transform(*S.state(i, t, M.VIEW_OBJECTS), model=(verts, faces))
+        if list(mem[labels["facelvl"]:labels["facelvl"] + len(faces)]) != levels:
+            raise AssertionError("%s as ship %d, frame %d: face visibility or shade differs" % (name, i, t))
+        used = S.used_vertices(faces, levels)       # the others are not computed
         for axis, want in (("scrx", sx), ("scry", sy)):
             lo, hi = labels[axis + "lo"], labels[axis + "hi"]
-            got = [mem[lo + v] | mem[hi + v] << 8 for v in range(len(verts))]
-            if got != [v & 0xFFFF for v in want]:
+            got = [mem[lo + v] | mem[hi + v] << 8 for v in used]
+            if got != [want[v] & 0xFFFF for v in used]:
                 raise AssertionError("%s as ship %d, frame %d: vertices differ (%s)" % (name, i, t, axis))
     cycles += machine.run_to(labels["frame_done"])
     what = "%s, %d ships, frame %d" % (M.MODELS[m][0], n, t)

@@ -38,18 +38,11 @@ dvd     = $90           ; 3 bytes: dividend, then quotient
 remd    = $93           ; 2 bytes
 endrow  = $95
 sgn     = $96
-nv      = $97           ; vertices of the current polygon
+pfirst  = $97           ; current polygon: face_index[pfirst .. plimit-1]
 ymin16  = $98
 ymax16  = $9a
-ma      = $9c           ; 16 x 16 multiply operands
-mb      = $9e
-m24     = $a0           ; 3 bytes: product
-msign   = $a3
-cross   = $a4           ; 3 bytes
-d1x     = $a7
-d1y     = $a9
-d2x     = $ab
-d2y     = $ad
+ma      = $9c           ; 2 bytes: rows above the screen
+plimit  = $9e
 posx    = $b0           ; object position, 16 bit signed
 posy    = $b2
 posz    = $b4
@@ -85,6 +78,7 @@ lists   = $0200         ; 6 pages: A at $0200-$04ff, B at $0500-$07ff
 
         .include "lib/zp.asm"
         .include "lib/init.asm"
+        jsr qtab_init           ; slopes of short edges
 .if VIEWER
         jsr viewer_init
 .fi
@@ -525,43 +519,14 @@ draw_faces
         lda #0
         sta fidx
 dfloop  ldx fidx
-        ldy face_parent,x
-        bmi hull
-        lda facevis,y           ; decal: visible with its face, fixed shade
+        lda facelvl,x           ; set by cull_faces
         beq dfnext
-        lda face_fixed,x
         sta level
-        jmp dfdraw
-hull    jsr is_front
-        ldx fidx
-        sta facevis,x
-        cmp #0
-        beq dfnext
-        jsr facedot             ; normal . light
-        tay
-        lda shadetab,y
-        sta level
-dfdraw  ldx fidx
-        lda face_count,x
-        sta nv
-        ldy face_start,x
-        ldx #0
-dfcopy  sty tmp2
-        lda face_index,y
-        tay
-        lda scrxlo,y
-        sta vxlo,x
-        lda scrxhi,y
-        sta vxhi,x
-        lda scrylo,y
-        sta vylo,x
-        lda scryhi,y
-        sta vyhi,x
-        ldy tmp2
-        iny
-        inx
-        cpx nv
-        bne dfcopy
+        lda face_start,x
+        sta pfirst
+        clc
+        adc face_count,x
+        sta plimit
         jsr draw_polyn
 dfnext  inc fidx
         lda fidx
@@ -571,163 +536,6 @@ dfnext  inc fidx
         cmp #NFACE
 .fi
         bne dfloop
-        rts
-
-; A = 1 if the first three vertices of face fidx turn towards the camera
-is_front
-        ldx fidx
-        ldy face_start,x
-        lda face_index,y
-        sta vk
-        lda face_index+1,y
-        tax
-        lda face_index+2,y
-        pha
-        ldy vk                  ; y = vertex 0, x = vertex 1
-        sec
-        lda scrxlo,x
-        sbc scrxlo,y
-        sta d1x
-        lda scrxhi,x
-        sbc scrxhi,y
-        sta d1x+1
-        sec
-        lda scrylo,x
-        sbc scrylo,y
-        sta d1y
-        lda scryhi,x
-        sbc scryhi,y
-        sta d1y+1
-        pla
-        tax                     ; x = vertex 2
-        sec
-        lda scrxlo,x
-        sbc scrxlo,y
-        sta d2x
-        lda scrxhi,x
-        sbc scrxhi,y
-        sta d2x+1
-        sec
-        lda scrylo,x
-        sbc scrylo,y
-        sta d2y
-        lda scryhi,x
-        sbc scryhi,y
-        sta d2y+1
-        lda d1x
-        sta ma
-        lda d1x+1
-        sta ma+1
-        lda d2y
-        sta mb
-        lda d2y+1
-        sta mb+1
-        jsr mul16
-        lda m24
-        sta cross
-        lda m24+1
-        sta cross+1
-        lda m24+2
-        sta cross+2
-        lda d1y
-        sta ma
-        lda d1y+1
-        sta ma+1
-        lda d2x
-        sta mb
-        lda d2x+1
-        sta mb+1
-        jsr mul16
-        sec
-        lda cross
-        sbc m24
-        sta cross
-        lda cross+1
-        sbc m24+1
-        sta cross+1
-        lda cross+2
-        sbc m24+2
-        bmi back
-        ora cross
-        ora cross+1
-        beq back
-        lda #1
-        rts
-back    lda #0
-        rts
-
-; signed ma * mb -> m24 (24 bit), product below 2^23
-mul16   lda ma+1
-        eor mb+1
-        sta msign
-        lda ma+1
-        bpl +
-        sec
-        lda #0
-        sbc ma
-        sta ma
-        lda #0
-        sbc ma+1
-        sta ma+1
-+       lda mb+1
-        bpl +
-        sec
-        lda #0
-        sbc mb
-        sta mb
-        lda #0
-        sbc mb+1
-        sta mb+1
-+       lda ma
-        ldy mb
-        jsr umul
-        lda prod
-        sta m24
-        lda prod+1
-        sta m24+1
-        lda #0
-        sta m24+2
-        lda mb+1
-        beq +
-        ldy mb+1
-        lda ma
-        jsr umul
-        jsr add_mid
-+       lda ma+1
-        beq msgn
-        ldy mb
-        lda ma+1
-        jsr umul
-        jsr add_mid
-        lda mb+1
-        beq msgn
-        ldy mb+1
-        lda ma+1
-        jsr umul
-        lda m24+2
-        clc
-        adc prod
-        sta m24+2
-msgn    bit msign
-        bpl +
-        sec
-        lda #0
-        sbc m24
-        sta m24
-        lda #0
-        sbc m24+1
-        sta m24+1
-        lda #0
-        sbc m24+2
-        sta m24+2
-+       rts
-add_mid lda m24+1
-        clc
-        adc prod
-        sta m24+1
-        lda m24+2
-        adc prod+1
-        sta m24+2
         rts
 
         .include "poly16.asm"
@@ -744,15 +552,12 @@ rowmax  .fill 25
 objzlo  .fill MAXOBJ
 objzhi  .fill MAXOBJ
 order   .fill MAXOBJ
-facevis .fill NFACE
+facelvl .fill NFACE, 0
+vused   .fill NVERT, 0
 scrxlo  .fill NVERT
 scrxhi  .fill NVERT
 scrylo  .fill NVERT
 scryhi  .fill NVERT
-vxlo    .fill 8
-vxhi    .fill 8
-vylo    .fill 8
-vyhi    .fill 8
 
         .include "ship.inc"
 

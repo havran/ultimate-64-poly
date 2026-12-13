@@ -5,7 +5,9 @@ Commodore 64 Ultimate): rotation, perspective, back face culling and lighting al
 computed by the 6510, one render per buffer flip.
 Design notes and rules are in `CLAUDE.md`.
 
-Branch `engine-demo-001` keeps the first engine demo, built `.prg` files included.
+Branch `engine-demo-001` keeps the engine demo (ship scenes and model viewer) with
+the built `.prg` files. The first build, before the second round of speed work, is
+commit `10a92b4`.
 
 ## Programs
 
@@ -223,6 +225,33 @@ all counts and 256 frames with 8 ships; worst frame with 8 ships 761394 cycles.
 VICE shows the reference pixels with 1, 5 and 8 ships. On the real Ultimate 64-II
 both keys work (checked by hand), and with 8 ships the on screen counter stays at 50
 (reported by the user, watched by eye).
+
+## Speed, second round (py65, 1 MHz, cycles per frame)
+
+| Ships | Average before | Average now | Worst before | Worst now |
+|---|---|---|---|---|
+| 1 | 150649 | 139507 | 195090 | 186590 |
+| 3 | 334814 | 300005 | 392918 | 363947 |
+| 5 | 511512 | 454814 | 607660 | 565477 |
+| 8 | 768056 | 673765 | 884498 | 800584 |
+
+256 frames each, both versions measured the same way, without the first frame (it
+holds the start up code). What changed:
+
+- **Visibility in model space** (`transform.asm`): a face is drawn if the camera is
+  in front of its plane, and only the vertices of those faces are transformed. The
+  reference changed with it (`CULL_MARGIN` in `ref/scene.py`), so the picture is not
+  identical to the first build. The old test looked at the first three projected
+  vertices only and dropped visible faces where those were almost in a line (seen on
+  viper and thargoid). The new one also lets through faces that are just about edge
+  on: the filler draws nothing for a face that really is turned away.
+- **No vertex copies**: the polygon code reads the screen coordinates through the
+  face's index list.
+- **Slope table**: edges with dx < 64 and dy < 32 (97.7 % of them with 8 ships) read
+  floor(dx * 256 / dy) from a 4 KB table at `$8000-$8fff`, built at start. Same
+  result as the division, no change of the picture.
+
+Not tried on a real Ultimate yet.
 
 ## Notes
 

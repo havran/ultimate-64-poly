@@ -61,6 +61,8 @@ load_model
         #block face_bnx, nfaces
         #block face_bny, nfaces
         #block face_bnz, nfaces
+        #block face_dlo, nfaces
+        #block face_dhi, nfaces
         #block face_parent, nfaces
         #block face_fixed, nfaces
         #block face_start, nfaces
@@ -210,6 +212,8 @@ model_bz        .fill MAXV
 face_bnx        .fill MAXF
 face_bny        .fill MAXF
 face_bnz        .fill MAXF
+face_dlo        .fill MAXF
+face_dhi        .fill MAXF
 face_parent     .fill MAXF
 face_fixed      .fill MAXF
 face_start      .fill MAXF

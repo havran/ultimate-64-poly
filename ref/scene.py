@@ -157,6 +157,38 @@ def state(i, t, objects=None):
     return angles, pos
 
 
+# Back faces are found in model space, before any vertex is transformed: a face is
+# visible if the camera is in front of its plane, n . camera > n . vertex.
+CULL_MARGIN = 512       # also draw a face this close to edge on: the filler rejects back faces
+
+
+def planes(verts, faces):
+    """Per face n . vertex (mean of the face, rounded); 0 for decals, which follow their parent."""
+    out = []
+    for ids, normal, parent, _ in faces:
+        d = [_dot(normal, verts[i]) for i in ids]
+        out.append(0 if parent is not None else (2 * sum(d) + len(d)) // (2 * len(d)))
+    return out
+
+
+def camera(cols, pos):
+    """The camera in model space, divided by 2**shift so that all of it stays in bytes.
+
+    The position is shifted before the rotation: |camera| <= 111 and n . camera
+    fits 16 bits.
+    """
+    p = [-c for c in pos]
+    shift = 0
+    while not all(-64 <= c >> shift <= 63 for c in p):
+        shift += 1
+    return [R.dot3(cols[j], [c >> shift for c in p]) for j in range(3)], shift
+
+
+def used_vertices(faces, levels):
+    """Vertices of the visible faces: the only ones the engine transforms."""
+    return sorted({i for (ids, _, _, _), level in zip(faces, levels) if level for i in ids})
+
+
 def transform(angles, pos, model=None):
     """Screen coordinates of all vertices and the level of every face (0 = hidden).
 
@@ -173,15 +205,14 @@ def transform(angles, pos, model=None):
         sx.append(R.SCR_CX + R.project(x, r))
         sy.append(R.SCR_CY + R.project(y, r))
     light_model = [R.dot3(cols[j], R.LIGHT) for j in range(3)]
+    eye, shift = camera(cols, pos)
     levels = []
-    for ids, normal, parent, fixed in faces:
+    for (ids, normal, parent, fixed), d in zip(faces, planes(verts, faces)):
         if parent is not None:
             levels.append(fixed if levels[parent] else 0)
             continue
-        i0, i1, i2 = ids[:3]
-        cross = ((sx[i1] - sx[i0]) * (sy[i2] - sy[i0])
-                 - (sy[i1] - sy[i0]) * (sx[i2] - sx[i0]))
-        levels.append(R.SHADE[R.dot3(normal, light_model) & 255] if cross > 0 else 0)
+        seen = _dot(normal, eye) > (d >> shift) - CULL_MARGIN
+        levels.append(R.SHADE[R.dot3(normal, light_model) & 255] if seen else 0)
     return sx, sy, levels
 
 

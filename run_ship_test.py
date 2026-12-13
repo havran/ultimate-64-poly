@@ -51,10 +51,16 @@ def frame(machine, poses, what, poke=False, ids=None):
             for axis, name in enumerate(("posx", "posy", "posz")):
                 mem[labels[name]], mem[labels[name] + 1] = pos[axis] & 255, (pos[axis] >> 8) & 255
         cycles += machine.run_to(labels["object_done"])
-        sx, sy, _ = S.transform(angles, pos)
-        got = screen_coords(machine)
-        if got != [sx, sy]:
-            raise AssertionError("%s ship %d: vertices differ\n got  %s\n want %s" % (what, k, got, [sx, sy]))
+        sx, sy, levels = S.transform(angles, pos)
+        lvl = list(mem[labels["facelvl"]:labels["facelvl"] + len(S.FACES)])
+        if lvl != levels:
+            raise AssertionError("%s ship %d: face visibility or shade differs\n got  %s\n want %s"
+                                 % (what, k, lvl, levels))
+        used = S.used_vertices(S.FACES, levels)     # the others are not computed
+        got = [[axis[i] for i in used] for axis in screen_coords(machine)]
+        want = [[axis[i] for i in used] for axis in (sx, sy)]
+        if got != want:
+            raise AssertionError("%s ship %d: vertices differ\n got  %s\n want %s" % (what, k, got, want))
     cycles += machine.run_to(labels["frame_done"])
     img, polygons, cells = S.render(poses, ids)
     want = bytes(R.to_bitmap(img))
@@ -168,15 +174,21 @@ def polygon_unit(count=700):
     machine = build("ship1_test", 1)
     machine.run_to(machine.labels["main_loop"])
     mem, mpu, labels = machine.mem, machine.mpu, machine.labels
+    for dy in range(1, 32):         # the slope table built at start
+        for dx in range(64):
+            a = 0x8000 + dy * 64 + dx
+            assert mem[a] | mem[a + 0x800] << 8 == (dx << 8) // dy, ("slope table", dx, dy)
+    print("    slope table of %d entries exact" % (31 * 64))
     total = drawn = 0
     for pts, level in polygon_cases(count):
         mem[0x6000:0x6000 + 8000] = [0] * 8000
         mem[T.BACKHI] = 0x60
-        mem[labels["nv"]] = len(pts)
+        mem[labels["pfirst"]], mem[labels["plimit"]] = 0, len(pts)
+        mem[labels["face_index"]:labels["face_index"] + len(pts)] = range(len(pts))
         mem[T.LEVEL] = level
         for i, (x, y) in enumerate(pts):
-            mem[labels["vxlo"] + i], mem[labels["vxhi"] + i] = x & 255, (x >> 8) & 255
-            mem[labels["vylo"] + i], mem[labels["vyhi"] + i] = y & 255, (y >> 8) & 255
+            mem[labels["scrxlo"] + i], mem[labels["scrxhi"] + i] = x & 255, (x >> 8) & 255
+            mem[labels["scrylo"] + i], mem[labels["scryhi"] + i] = y & 255, (y >> 8) & 255
         mpu.sp = 0xFD
         mem[0x01FE], mem[0x01FF] = 0xFF, 0x03          # return to $0400
         mpu.pc = labels["draw_polyn"]
@@ -228,7 +240,7 @@ def clear_unit(count=300):
 
 
 def selftest():
-    print("self test: corrupt a dither pattern, then a colour, then clearing, expect mismatches")
+    print("self test: corrupt dither, colour, clearing, culling and slopes, expect mismatches")
     machine = build("ship_test_broken", 3)
     for level in range(13):
         machine.mem[machine.labels["pat_even"] + level] ^= 0x01
@@ -259,14 +271,25 @@ def selftest():
         print("    detected: %s" % e)
     else:
         raise AssertionError("broken clearing still passes: the test is vacuous")
+    # the culling distances, then the slope table (built by the program itself)
+    machine = build("ship_test_broken", 3)
+    start = machine.labels["face_dhi"]
+    for f in range(len(S.FACES)):
+        machine.mem[start + f] ^= 0x20
+    must_fail(machine)
+    machine = build("ship_test_broken", 3)
+    machine.run_to(machine.labels["main_loop"])
+    for a in range(0x8000, 0x8800):
+        machine.mem[a] ^= 0x80
+    must_fail(machine)
 
 
 GROUPS = [
     ("start", "setup and main loop"), ("clear_back", "clear"), ("build_matrix", "matrix"),
     ("smul", "multiply 8x8 (all callers)"), ("acc_load", "dot product helpers"),
-    ("draw_scene", "scene: depth, sort, animation"), ("transform", "vertex transform"), ("facedot", "faces: cull, light, copy"),
-    ("draw_faces", "faces: cull, light, copy"), ("clear_dirty", "clear"), ("mul16", "multiply 16x16 (cull)"), ("clear_spans", "colour cells"),
-    ("draw_polyn", "polygon y range"), ("set_side", "edge setup and division"), ("fwalk", "edge walk"), ("above", "edge setup and division"), ("walk", "edge walk"),
+    ("draw_scene", "scene: depth, sort, animation"), ("transform", "vertex transform"), ("facedot", "faces: cull, light"), ("camera", "faces: cull, light"), ("cull_faces", "faces: cull, light"),
+    ("draw_faces", "face loop"), ("clear_dirty", "clear"), ("clear_spans", "colour cells"),
+    ("draw_polyn", "polygon y range"), ("set_side", "edge setup and division"), ("qtab_init", "data"), ("clamp_row", "polygon y range"), ("fwalk", "edge walk"), ("above", "edge setup and division"), ("walk", "edge walk"),
     ("fill", "row setup"), ("fedge", "masked edge bytes"), ("ffull", "full byte stores: setup"), ("chain", "full byte stores"),
     ("chain_lo", "data"),
 ]

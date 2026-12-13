@@ -1,34 +1,38 @@
-; Polygon with 3..8 vertices in 16 bit screen coordinates (vx/vy, count nv, shade
-; level), clipped to the screen while walking the edges. Ends in lib/fill.asm.
+; Polygon with 3..8 vertices, clipped to the screen while walking the edges:
+; the vertices are face_index[pfirst .. plimit-1], their 16 bit screen coordinates
+; scrx/scry, the shade is level. Ends in lib/fill.asm.
 
 draw_polyn
-        lda vylo
+        ldy pfirst
+        ldx face_index,y
+        lda scrylo,x
         sta ymin16
         sta ymax16
-        lda vyhi
+        lda scryhi,x
         sta ymin16+1
         sta ymax16+1
-        ldx #1
-yloop   lda vylo,x
+        iny
+yloop   ldx face_index,y
+        lda scrylo,x
         cmp ymin16
-        lda vyhi,x
+        lda scryhi,x
         sbc ymin16+1
         bpl +
-        lda vylo,x
+        lda scrylo,x
         sta ymin16
-        lda vyhi,x
+        lda scryhi,x
         sta ymin16+1
 +       lda ymax16
-        cmp vylo,x
+        cmp scrylo,x
         lda ymax16+1
-        sbc vyhi,x
+        sbc scryhi,x
         bpl +
-        lda vylo,x
+        lda scrylo,x
         sta ymax16
-        lda vyhi,x
+        lda scryhi,x
         sta ymax16+1
-+       inx
-        cpx nv
++       iny
+        cpy plimit
         bne yloop
         ; ymin = clamp(ymin16, 0, 100), ymax likewise
         lda ymin16
@@ -43,35 +47,84 @@ yloop   lda vylo,x
         cmp ymax
         bcc +
         rts
-+       lda #0
++       lda pfirst
         sta vk
-eloop   ldx vk
-        lda vxlo,x
+eloop   ldy vk
+        ldx face_index,y
+        lda scrxlo,x
         sta ex0
-        lda vxhi,x
+        lda scrxhi,x
         sta ex0+1
-        lda vylo,x
+        lda scrylo,x
         sta ey0
-        lda vyhi,x
+        lda scryhi,x
         sta ey0+1
-        inx
-        cpx nv
+        iny
+        cpy plimit
         bne +
-        ldx #0
-+       lda vxlo,x
+        ldy pfirst
++       ldx face_index,y
+        lda scrxlo,x
         sta ex1
-        lda vxhi,x
+        lda scrxhi,x
         sta ex1+1
-        lda vylo,x
+        lda scrylo,x
         sta ey1
-        lda vyhi,x
+        lda scryhi,x
         sta ey1+1
         jsr edge16
         inc vk
         lda vk
-        cmp nv
+        cmp plimit
         bne eloop
         jmp fill
+
+; Slopes of short edges come from a table: floor(dx * 256 / dy) for dx < QW and
+; dy < QH, exactly what the division below gives. Low bytes at QTAB, high bytes
+; 2 KB above, rows of QW bytes. Built once at start.
+QTAB    = $8000
+QW      = 64
+QH      = 32
+
+qtab_init
+        ldx #1                  ; x = dy
+qrow    stx dy16
+        lda qrowlo,x
+        sta qlput+1
+        sta qhput+1
+        lda qrowhi,x
+        sta qlput+2
+        ora #>(QW * QH)
+        sta qhput+2
+        lda #0
+        sta dvd                 ; quotient
+        sta dvd+1
+        sta remd                ; remainder
+        tay                     ; y = dx
+qcol    lda dvd
+qlput   sta QTAB,y              ; patched
+        lda dvd+1
+qhput   sta QTAB,y              ; patched
+        lda remd                ; next dx: add 256 / dy and its remainder
+        clc
+        adc qstep_r,x
+        cmp dy16
+        bcc +
+        sbc dy16                ; carry stays set: one more in the quotient
++       sta remd
+        lda dvd
+        adc qstep_lo,x
+        sta dvd
+        lda dvd+1
+        adc qstep_hi,x
+        sta dvd+1
+        iny
+        cpy #QW
+        bne qcol
+        inx
+        cpx #QH
+        bne qrow
+        rts
 
 ; X:A = signed row -> A = row clamped to 0..100
 clamp_row
@@ -179,8 +232,27 @@ edrop   rts
         beq narrow
 towide  jmp wide
 narrow
-        ; common case: |dx| and dy fit in a byte, A = remainder
+        ; common case: |dx| and dy fit in a byte; short edges are in the table
+        ldx dy16
+        cpx #QH
+        bcs divide
         lda dvd+1
+        cmp #QW
+        bcs divide
+        ora qrowlo,x
+        sta qlget+1
+        sta qhget+1
+        lda qrowhi,x
+        sta qlget+2
+        ora #>(QW * QH)
+        sta qhget+2
+qlget   lda QTAB                ; patched
+        sta dvd
+qhget   lda QTAB                ; patched
+        sta dvd+1
+        jmp divided             ; dvd+2 is 0
+divide  ldx #0
+        lda dvd+1               ; A = remainder
         cmp dy16
         bcs bigq
         stx dvd+1               ; |dx| < dy: the integer part is 0 (X = 0)
